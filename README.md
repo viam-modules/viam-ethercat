@@ -188,8 +188,13 @@ bus drops, since a drive that lost control power may have lost a battery-backed 
   `stop()` returns once the halt is commanded, not once the axis is at rest.
 - In `profile` mode a move is complete when the drive reports target reached (statusword bit 10).
   The window behind that bit is the drive's 0x6067 and 0x6068, which the module does not write.
-- Cancelling a `go_to` or `go_for` call from the client does not stop the move: it runs to its
-  target, and new moves are refused until it ends. Call `stop()` to end it early.
+- Cancelling a `go_to` or `go_for` call from the client (or dropping the connection) stops the axis
+  the way `stop()` does, and the call returns its cancellation error only once the axis is at rest
+  -- or, after 10 s, an error saying it may still be moving. A `go_to` or `go_for` on a drive that
+  is not energized fails at once. The gantry's `move_to_position` turns a
+  cancel into the motor's `stop` and waits for rest the same way. A `home` call, on the motor or the
+  gantry, is still not cancellable from the client: cancelling it leaves the run going, and only a
+  `stop()` ends it.
 - A drive fault is recovered the standard CiA402 way: the module presents fault-reset edges
   (controlword bit 7) every `fault_reset_window_cycles` until the drive leaves Fault, then re-enables.
   `last_error` names the fault code meanwhile; the `fault_reset` do_command requests an edge at once.
