@@ -190,7 +190,8 @@ bus drops, since a drive that lost control power may have lost a battery-backed 
   The window behind that bit is the drive's 0x6067 and 0x6068, which the module does not write.
 - Cancelling a `go_to` or `go_for` call from the client (or dropping the connection) stops the axis
   the way `stop()` does, and the call returns its cancellation error only once the axis is at rest
-  -- or, after 10 s, an error saying it may still be moving. The gantry's `move_to_position` turns a
+  -- or, after 10 s, an error saying it may still be moving. A `go_to` or `go_for` on a drive that
+  is not energized fails at once. The gantry's `move_to_position` turns a
   cancel into the motor's `stop` and waits for rest the same way. A `home` call, on the motor or the
   gantry, is still not cancellable from the client: cancelling it leaves the run going, and only a
   `stop()` ends it.

@@ -47,10 +47,9 @@ constexpr unsigned kMaxBringupAttempts = 5;
 constexpr std::chrono::milliseconds kBringupWaitCap{130'000};
 // A cancelled call's patience for the axis to come to rest. Far longer than a halt ramp from full
 // speed takes, so hitting it means the axis is not under control, not that the ramp was slow.
-// ponytail: fixed, not derived from the configured decel; derive it if a very slow ramp is configured.
 constexpr std::chrono::seconds kCancelStopTimeout{10};
-// std::atomic::wait cannot time out to look at the cancel probe, so a cancellable wait polls. On the
-// API thread only; the RT loop never sees it.
+// std::atomic::wait cannot time out to look at the cancel probe, so a move's wait polls, and sees the
+// move end up to one poll late. On the API thread only; the RT loop never sees it.
 constexpr std::chrono::milliseconds kCancelPoll{10};
 
 ServoConfig validated(ServoConfig config) {
@@ -1294,10 +1293,8 @@ bool ServoController::try_claim_motion_slot(std::uint32_t gen) noexcept {
 void ServoController::await_move(std::uint32_t generation) {
     const std::uint32_t g = generation;
     // No timeout: a legitimately-long move must not be killed by a wall clock (there is no no-progress
-    // watchdog either; a stuck move waits until the client stops it, the drive faults, or the RT loop
-    // exits). A C++20 atomic wait on wake_seq_ (bumped and notified by every terminal transition, fault
-    // onset, stop/reconfigure, and the RT loop's on_stop), lost-wakeup-immune by the seq re-check, no
-    // mutex, RT never blocks. master_-free.
+    // watchdog either; a stuck move waits until the caller cancels or stops it, the drive faults, or
+    // the RT loop exits).
     for (;;) {
         const std::uint64_t seq = wake_seq_.load(std::memory_order_acquire);
         // Classify (order matters: this move's own completion first, then stop/dead, then its own abort.
@@ -1320,10 +1317,6 @@ void ServoController::await_move(std::uint32_t generation) {
         if (state_.faulted.load(std::memory_order_acquire)) {
             release_motion_slot(g);
             throw Error("move: drive faulted (" + last_error() + ")");
-        }
-        if (!cancel_probe_) {
-            wake_seq_.wait(seq, std::memory_order_acquire);  // block until a wake bump (or a spurious wake -> re-check)
-            continue;
         }
         while (wake_seq_.load(std::memory_order_acquire) == seq) {
             if (cancel_probe_()) {
@@ -1352,6 +1345,13 @@ void ServoController::cancel_move(std::uint32_t generation) {
     }
     if (state_.completed_generation.load(std::memory_order_acquire) == g) {
         return;  // it arrived before the halt reached it: a completed move, not a cancelled one
+    }
+    if (state_.active_generation.load(std::memory_order_acquire) < g && !stopping_.load(std::memory_order_acquire) &&
+        !rt_exited_.load(std::memory_order_acquire)) {
+        // A halt sent now would drain ahead of the queued target and not stop it.
+        release_motion_slot(g);
+        throw Error("move cancelled by the caller, but the controller did not start it within " +
+                    std::to_string(kCancelStopTimeout.count()) + " s -- it may still start");
     }
     try {
         await_standstill(deadline, "move");
@@ -1749,6 +1749,9 @@ void ServoController::go_to(double rpm, double position) {
         if (estop_engaged()) {
             throw Error("go_to: emergency stop engaged -- release it before commanding motion");
         }
+        if (!state_.powered.load(std::memory_order_acquire)) {
+            throw Error("go_to: the drive is not energized");
+        }
         // Always switch-capable: go_to ensures PP at runtime, never rejected on mode. Absolute target
         // in the zeroed frame: add zero_offset_counts to map the user's zeroed position to the raw
         // encoder frame, so go_to(X) lands where position_revs() == X (get_position is zeroed too).
@@ -1784,6 +1787,9 @@ void ServoController::go_for(double rpm, double revs) {
         }
         if (estop_engaged()) {
             throw Error("go_for: emergency stop engaged -- release it before commanding motion");
+        }
+        if (!state_.powered.load(std::memory_order_acquire)) {
+            throw Error("go_for: the drive is not energized");
         }
         // Relative move (frame-agnostic): push SetTarget{relative=true} so the FSM computes target =
         // actual + delta. Do not route through go_to, which adds zero_offset (absolute frame) and
