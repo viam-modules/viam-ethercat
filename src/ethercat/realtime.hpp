@@ -63,6 +63,14 @@ void lock_current() noexcept;
 // (needs CAP_SYS_NICE or an adequate RLIMIT_RTPRIO -- most stock desktops/servers have neither).
 bool sched_fifo_available(int priority) noexcept;
 
+// Pin the calling thread to CPU `cpu` (pthread_setaffinity_np). Returns false when the CPU does
+// not exist or this process's cpuset excludes it. An isolcpus-reserved CPU is accepted: isolation
+// only keeps the scheduler from placing other work there.
+bool pin_to_cpu(int cpu) noexcept;
+
+// Preflight probe for pin_to_cpu, on a scratch thread so the caller's affinity is untouched.
+bool cpu_pin_available(int cpu) noexcept;
+
 // DC SYNC0 phase-locked cyclic pacer. Owns the absolute clock_nanosleep deadline (`next`) and
 // the PI integral accumulator; one pace() per cyclic iteration sleeps to the next
 // phase-corrected deadline. Single-thread (the RT loop); no atomics.

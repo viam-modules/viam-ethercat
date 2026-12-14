@@ -97,6 +97,12 @@ MasterConfig build_master_config(const ServoConfig& c) {
 
 }  // namespace
 
+std::string rt_pin_failed_message(int cpu) {
+    return "could not pin the EtherCAT cycle thread to CPU " + std::to_string(cpu) +
+           " ('rt_cpu'): the CPU does not exist on this machine or this process's cpuset excludes it. "
+           "Pick a CPU listed by 'lscpu', or remove 'rt_cpu' to leave the thread unpinned.";
+}
+
 std::string rt_unavailable_message(int priority) {
     return "realtime scheduling is not available on this machine: the module could not enable "
            "SCHED_FIFO (realtime priority " +
@@ -146,9 +152,7 @@ void ServoController::start() {
     // scratch thread (no process-wide side effects); the RT thread's realtime::setup() remains the
     // authoritative backstop (privileges could change between the probe and the spawn).
     log_start_summary("start");
-    if (config_.require_realtime && !realtime::sched_fifo_available(config_.rt_priority)) {
-        throw Error(rt_unavailable_message(config_.rt_priority));
-    }
+    preflight_realtime();
 
     // configure() reaches SAFE-OP and does no memory lock (residency is RT-setup's job, not
     // thread-free bus policy). The RT thread then runs the DC bring-up prelude (settle, request OP,
@@ -163,10 +167,19 @@ void ServoController::start() {
     recovery_ = std::jthread([this](const std::stop_token& stop) { recovery_loop(stop); });
 }
 
+void ServoController::preflight_realtime() const {
+    if (config_.require_realtime && !realtime::sched_fifo_available(config_.rt_priority)) {
+        throw Error(rt_unavailable_message(config_.rt_priority));
+    }
+    if (config_.rt_cpu && !realtime::cpu_pin_available(*config_.rt_cpu)) {
+        throw Error(rt_pin_failed_message(*config_.rt_cpu));
+    }
+}
+
 // One line naming the effective config a run starts from.
 void ServoController::log_start_summary(const char* what) const {
     ETHERCAT_LOG_INFO("servo",
-                      "{}: interface '{}' slave {} loop {} Hz DC {} sync granularity {} ns require_realtime {} rt_priority {} "
+                      "{}: interface '{}' slave {} loop {} Hz DC {} sync granularity {} ns require_realtime {} rt_priority {} rt_cpu {} "
                       "counts/rev {} gear {} max_rpm {} quick_stop_decel {} log_level {}",
                       what,
                       config_.ifname,
@@ -176,6 +189,7 @@ void ServoController::log_start_summary(const char* what) const {
                       config_.sync_cycle_granularity_ns,
                       config_.require_realtime,
                       config_.rt_priority,
+                      config_.rt_cpu ? std::to_string(*config_.rt_cpu) : std::string("unpinned"),
                       config_.counts_per_rev,
                       config_.gear_ratio,
                       config_.max_motor_speed_rpm,
@@ -238,6 +252,7 @@ void ServoController::spawn_runner() {
     degraded_reason_.clear();
     RunnerConfig rc;
     rc.rt_priority = config_.rt_priority;
+    rc.rt_cpu = config_.rt_cpu;
     rc.require_realtime = config_.require_realtime;
     // The sync-fault OP-entry gate (bringup_step -> Aborted) decides a failed bring-up, not this wall
     // bound; keep it well above Master's own op-await window (the pump backstop).
@@ -352,9 +367,7 @@ void ServoController::reconfigure(ServoConfig config) {
 
     // Restart with the new config (same body as start(), lock already held).
     log_start_summary("reconfigure");
-    if (config_.require_realtime && !realtime::sched_fifo_available(config_.rt_priority)) {
-        throw Error(rt_unavailable_message(config_.rt_priority));
-    }
+    preflight_realtime();
     master_ = std::make_unique<Master>(build_master_config(config_));
     master_->init();
     master_->configure();
@@ -1106,6 +1119,9 @@ void ServoController::on_stop(StopReason reason) noexcept {
         // privileges changed between the probe and the RT-thread spawn. RtSetupFailed (not
         // NotOperational) so last_error() names the realtime cause instead of blaming the drive.
         rt_error_.store(RtError::RtSetupFailed, std::memory_order_release);
+        degraded_.store(true, std::memory_order_release);
+    } else if (reason == StopReason::RtPinFailed) {
+        rt_error_.store(RtError::RtPinFailed, std::memory_order_release);
         degraded_.store(true, std::memory_order_release);
     } else if (reason == StopReason::BusFault) {
         // The bus died mid-run (interface down, cable pulled, slave dropped off): mark the loss
@@ -1989,6 +2005,9 @@ std::string ServoController::last_error() const {
             break;
         case RtError::RtSetupFailed:
             append(rt_unavailable_message(config_.rt_priority));
+            break;
+        case RtError::RtPinFailed:
+            append(rt_pin_failed_message(config_.rt_cpu.value_or(-1)));
             break;
         case RtError::None:
             break;

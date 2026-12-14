@@ -10,6 +10,7 @@
 #include <sched.h>
 
 #include <string>
+#include <thread>
 
 #include "ethercat/errors.hpp"
 #include "ethercat/realtime.hpp"
@@ -107,6 +108,38 @@ TEST("require_realtime=false: the realtime gate is skipped (start() reaches the 
     } catch (const Error& e) {
         CHECK(std::string(e.what()).find("require_realtime") == std::string::npos);
     }
+}
+
+TEST("pin_to_cpu: the scratch-thread probe and the pin agree, and the caller is untouched") {
+    cpu_set_t before;
+    CHECK(pthread_getaffinity_np(pthread_self(), sizeof(before), &before) == 0);
+    const int here = sched_getcpu();
+    CHECK(here >= 0);
+
+    CHECK(ethercat::realtime::cpu_pin_available(here));
+    CHECK(!ethercat::realtime::cpu_pin_available(CPU_SETSIZE - 1));  // no such CPU
+    CHECK(!ethercat::realtime::cpu_pin_available(-1));
+
+    cpu_set_t after;
+    CHECK(pthread_getaffinity_np(pthread_self(), sizeof(after), &after) == 0);
+    CHECK(CPU_EQUAL(&before, &after));
+
+    int landed = -1;
+    std::thread pinned([&landed, here]() {
+        if (ethercat::realtime::pin_to_cpu(here)) {
+            landed = sched_getcpu();
+        }
+    });
+    pinned.join();
+    CHECK_EQ(landed, here);
+}
+
+TEST("rt_cpu the host cannot honor: start() throws the pin error BEFORE bus I/O") {
+    ServoConfig cfg = valid_config();
+    cfg.require_realtime = false;  // isolate the pin gate from the SCHED_FIFO gate
+    cfg.rt_cpu = CPU_SETSIZE - 1;
+    ServoController c(std::move(cfg));
+    CHECK_THROWS_MSG(c.start(), Error, "rt_cpu");
 }
 
 TEST_MAIN()

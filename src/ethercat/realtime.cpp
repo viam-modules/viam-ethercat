@@ -1,7 +1,7 @@
 #include "ethercat/realtime.hpp"
 
 #include <malloc.h>    // mallopt, M_TRIM_THRESHOLD, M_MMAP_MAX
-#include <pthread.h>   // pthread_setschedparam, pthread_self
+#include <pthread.h>   // pthread_setschedparam, pthread_setaffinity_np, pthread_self
 #include <sched.h>     // sched_param, SCHED_FIFO
 #include <sys/mman.h>  // mlockall, MCL_CURRENT, MCL_FUTURE
 
@@ -83,6 +83,27 @@ bool sched_fifo_available(int priority) noexcept {
             param.sched_priority = priority;
             ok = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0;
         });
+        probe.join();
+    } catch (...) {
+        ok = false;
+    }
+    return ok;
+}
+
+bool pin_to_cpu(int cpu) noexcept {
+    if (cpu < 0 || cpu >= CPU_SETSIZE) {
+        return false;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    return pthread_setaffinity_np(pthread_self(), sizeof(set), &set) == 0;
+}
+
+bool cpu_pin_available(int cpu) noexcept {
+    bool ok = false;
+    try {
+        std::thread probe([&ok, cpu]() noexcept { ok = pin_to_cpu(cpu); });
         probe.join();
     } catch (...) {
         ok = false;

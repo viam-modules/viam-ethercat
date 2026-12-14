@@ -60,6 +60,7 @@ struct ServoConfig {
     std::uint32_t target_loop_rate_hz = 1000;  // 1..1000
     bool require_realtime = true;              // hard-fail if RT scheduling unavailable
     int rt_priority = 80;                      // SCHED_FIFO priority, 1..99
+    std::optional<int> rt_cpu;                 // CPU the cycle thread is pinned to; unset = unpinned
     // op_await_timeout_ms is not a config knob; MasterConfig's fixed 30s default applies.
     // Enable Distributed-Clock SYNC0. Required by drives that support only DC sync (a DC-only
     // drive refuses free-run OP, or sync-faults out of OP with WKC -> 0). The SYNC0 cycle =
