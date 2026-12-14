@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <span>
 #include <thread>
 
@@ -41,6 +42,7 @@ enum class StopReason : std::uint8_t {
     BusFault,        // Master's consecutive-WKC fault latch fired in steady state
     BringupAborted,  // bring-up gave up (bounded; no auto-retry)
     RtSetupFailed,   // SCHED_FIFO unavailable && RunnerConfig::require_realtime
+    RtPinFailed,     // RunnerConfig::rt_cpu set and the RT thread could not be pinned to it
     Wedged,          // a step() did not reach Stopped within the bounded join. stop() then
                      // fail-stops the process with std::abort() rather than tearing down state
                      // the parked thread still holds. The drive stays safe: process data gaps
@@ -59,6 +61,9 @@ struct RunnerStatus {
 
 struct RunnerConfig {
     int rt_priority = realtime::kDefaultRtPriority;
+    // The CPU the RT thread is pinned to; unset leaves it free to migrate. Pair it with an
+    // isolcpus-reserved CPU, or other work still lands on it.
+    std::optional<int> rt_cpu;
     // When true and SCHED_FIFO is unavailable, the run aborts (StopReason::RtSetupFailed)
     // instead of running best-effort.
     bool require_realtime = false;

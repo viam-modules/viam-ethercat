@@ -25,6 +25,25 @@ Three motor models and a gantry model ship in one module:
   raw EtherCAT socket. To evaluate without realtime (development only), set
   `"require_realtime": false`.
 
+### CPU isolation
+
+SCHED_FIFO alone does not guarantee the cycle its CPU: on a shared CPU a burst of other work can
+hold the thread off for several milliseconds. A drive that misses a few SYNC0-aligned cycles in a
+row then raises a sync alarm and drops out of OP, which ends the run with a bus fault (Yaskawa
+Sigma-X: alarm A.12 / `0x603F = 0x0A12`). The module logs these stalls as `RT cycle overrun`
+(5 ms and longer). To give the cycle a CPU of its own:
+
+1. Reserve a physical core (both hyperthreads) on the kernel command line, e.g. in
+   `/etc/default/grub`, then `update-grub` and reboot:
+   `isolcpus=managed_irq,domain,14-15 nohz_full=14-15 rcu_nocbs=14-15`.
+   On hybrid Intel CPUs pick a performance core (`lscpu --extended`; the siblings are in
+   `/sys/devices/system/cpu/cpuN/topology/thread_siblings_list`).
+2. Set `"rt_cpu": 14` on the motor.
+3. Move the EtherCAT NIC's interrupts to the sibling: write `15` to
+   `/proc/irq/<n>/smp_affinity_list` for each IRQ in `grep <interface> /proc/interrupts`.
+   This does not survive a reboot, so apply it from a boot-time unit.
+4. Optionally run the reserved core at full clock (`performance` governor).
+
 ## Configuration and usage
 
 Add a motor component with one of the models above.
@@ -46,6 +65,7 @@ Add a motor component with one of the models above.
 | `sync_cycle_granularity_ns` | int | Optional | `0` | The drive's SYNC0 cycle granularity; a bad `loop_rate_hz` is then rejected at config time. |
 | `require_realtime` | bool | Optional | `true` | Hard-fail at load without SCHED_FIFO. |
 | `rt_priority` | int | Optional | `80` | SCHED_FIFO priority (1..99). |
+| `rt_cpu` | int | Optional | unpinned | CPU the cycle thread is pinned to. Use a CPU reserved with the `isolcpus` kernel parameter (see [CPU isolation](#cpu-isolation)); pinning to a shared CPU still lets other work preempt the cycle. The module refuses to start if the pin is refused. |
 | `max_acceleration_rpm_per_s` | float | Optional | `max_rpm` per second | Ramp acceleration of the master-side trajectory in `csp`; ignored in `profile`. |
 | `quick_stop_decel_rpm_per_s` | float | Optional | `0` (not configured) | Deceleration written to the drive's 0x6085: its quick stop, its E-stop input ramp, and the ramp the module uses when it shuts down or is reconfigured mid-move; in `profile` mode the drive must hold 0x605A = 2. Left at `0`, a shutdown mid-move removes drive power and the axis coasts. `stop()` does not use this ramp, see [Behavior notes](#behavior-notes). |
 | `emergency_stop_fault_code` | string or int | Optional | none | 0x603F value the drive reports while its emergency-stop input is engaged (e.g. `"0xFF3A"`). While present, `status` reports `emergency_stop: true`, motion calls fail with "emergency stop engaged", and no automatic fault-reset edges are sent (the `fault_reset` do_command still works, for a drive that latches the stop). |

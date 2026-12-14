@@ -54,6 +54,7 @@ namespace ethercat::servo {
 // start()/reconfigure() on a non-realtime host and composed into last_error() by the RT-thread
 // backstop, so the same clear text reaches the Viam UI on every path.
 std::string rt_unavailable_message(int priority);
+std::string rt_pin_failed_message(int cpu);
 
 // RT-published state read by the non-RT motor API. Every field is atomic; the RT loop is the
 // sole writer. The non-RT side derives is_powered/is_moving/position/completion from these,
@@ -349,6 +350,7 @@ class ServoController : public SlaveControl {
         MotorDisabled,  // an in-flight move cancelled by disable() (operator de-energize); the waiter throws
         ModeMismatch,   // 0x6061 != commanded mode at SwitchedOn; refuse to energize
         RtSetupFailed,  // SCHED_FIFO denied on the RT thread (backstop; start() preflights and throws first)
+        RtPinFailed,    // rt_cpu pin refused on the RT thread (backstop; start() preflights and throws first)
     };
 
     // --- SlaveControl hooks (RT; the Runner owns the thread, pacing, bring-up, and teardown) ---
@@ -390,6 +392,9 @@ class ServoController : public SlaveControl {
     // Package this cycle's inputs for the mode (RT).
     MotionFeedback feedback(CycleContext& ctx, Status status, std::int32_t actual) const noexcept;
     void log_start_summary(const char* what) const;
+    // Throws the actionable error, before any bus I/O, when the configured realtime priority or
+    // rt_cpu pin cannot be obtained. The RT thread re-checks both as the backstop.
+    void preflight_realtime() const;
     void refuse_mode_switch_while_moving(const char* verb, MotionCommand cmd) const;
     // Inline bus recovery, called by the motion verbs BEFORE their shared lock: no-op unless
     // bus_lost_; otherwise (exclusive lock) tear down the dead run and attempt one full rebuild,

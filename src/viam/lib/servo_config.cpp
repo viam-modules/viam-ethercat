@@ -77,6 +77,9 @@ void ServoConfig::validate() const {
     if (rt_priority < 1 || rt_priority > 99) {
         throw Error("servo config: 'rt_priority' " + std::to_string(rt_priority) + " out of range (1..99)");
     }
+    if (rt_cpu && *rt_cpu < 0) {
+        throw Error("servo config: 'rt_cpu' " + std::to_string(*rt_cpu) + " must be >= 0");
+    }
     if (command_queue_capacity == 0) {
         throw Error("servo config: 'command_queue_capacity' must be > 0");
     }

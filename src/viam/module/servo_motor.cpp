@@ -265,6 +265,9 @@ ServoConfig config_from_attrs(const ProtoStruct& attrs, ethercat::servo::MotionM
     c.target_loop_rate_hz = static_cast<std::uint32_t>(opt_num(attrs, "loop_rate_hz", 1000.0));
     c.require_realtime = opt_attr<bool>(attrs, "require_realtime").value_or(true);
     c.rt_priority = static_cast<int>(opt_num(attrs, "rt_priority", 80.0));
+    if (const std::optional<double> cpu = opt_attr<double>(attrs, "rt_cpu")) {
+        c.rt_cpu = static_cast<int>(*cpu);
+    }
     c.use_distributed_clocks = opt_attr<bool>(attrs, "use_distributed_clocks").value_or(false);
     // Optional drive datum: the SYNC0 cycle granularity the drive accepts (e.g. 250000 ns). When set,
     // the Master validates loop rate vs granularity at config time (clear text) instead of the drive

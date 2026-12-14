@@ -102,6 +102,13 @@ TEST("ServoConfig::validate rejects each invalid field with clear text") {
     }
     {
         ServoConfig c = good_config();
+        c.rt_cpu = -1;
+        CHECK_THROWS_MSG(c.validate(), Error, "rt_cpu");
+        c.rt_cpu = 0;
+        c.validate();  // must not throw
+    }
+    {
+        ServoConfig c = good_config();
         c.command_queue_capacity = 0;
         CHECK_THROWS_MSG(c.validate(), Error, "command_queue_capacity");
     }

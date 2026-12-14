@@ -26,6 +26,8 @@ const char* to_string(StopReason r) noexcept {
             return "BringupAborted";
         case StopReason::RtSetupFailed:
             return "RtSetupFailed";
+        case StopReason::RtPinFailed:
+            return "RtPinFailed";
         case StopReason::Wedged:
             return "Wedged";
     }
@@ -236,14 +238,19 @@ void RtCore::dispatch(Attached& a, std::uint64_t cycle, std::int64_t dc, bool st
 
 void RtCore::rt_body(const std::stop_token& st) noexcept {
     (void)st;
-    // realtime setup (mlockall/mallopt/prefault/SCHED_FIFO). If SCHED setup fails and
-    // require_realtime is set, latch an abort and skip bring-up.
-    if (!realtime::setup(cfg_.rt_priority) && cfg_.require_realtime) {
-        latch_reason(StopReason::RtSetupFailed);
+    const auto abort_before_bringup = [this](StopReason reason) noexcept {
+        latch_reason(reason);
         for (Attached& a : controls_) {
-            a.control->on_stop(StopReason::RtSetupFailed);
+            a.control->on_stop(reason);
         }
         phase_.store(RunnerPhase::Stopped, std::memory_order_release);
+    };
+    if (cfg_.rt_cpu && !realtime::pin_to_cpu(*cfg_.rt_cpu)) {
+        abort_before_bringup(StopReason::RtPinFailed);
+        return;
+    }
+    if (!realtime::setup(cfg_.rt_priority) && cfg_.require_realtime) {
+        abort_before_bringup(StopReason::RtSetupFailed);
         return;
     }
 
